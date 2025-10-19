@@ -7,7 +7,7 @@
 int
 main()
 {
-  int pages = 512; 
+  int pages = 4096; 
   int step = 1;
   char *base = sbrklazy(pages * PGSIZE);
   if(base == (char*)-1){
