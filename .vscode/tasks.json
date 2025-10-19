@@ -1,0 +1,19 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Build and run xv6 quick usertests",
+			"type": "shell",
+			"command": "bash",
+			"args": [
+				"-lc",
+				"make clean && make -j$(nproc) qemu &> build_and_run.log & disown; sleep 2; tail -n +1 -f build_and_run.log | sed -n '/usertests/q'"
+			],
+			"isBackground": false,
+			"problemMatcher": [
+				"$gcc"
+			],
+			"group": "build"
+		}
+	]
+}

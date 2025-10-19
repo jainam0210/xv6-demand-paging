@@ -1,0 +1,227 @@
+================================================================================
+XV6 DEMAND PAGING AND SWAP IMPLEMENTATION - MINI PROJECT 2
+================================================================================
+
+NOTE: All modifications to this xv6 kernel were developed with
+LLMs(Claude and GPT). The LLMs were used for code generation, debugging, and implementation guidance.
+
+OVERVIEW
+--------
+This project implements a comprehensive demand paging and swap system for xv6,
+featuring lazy allocation, page fault handling, FIFO page replacement, and
+swap-to-disk functionality. The implementation adds virtual memory management
+capabilities similar to modern operating systems.
+
+IMPLEMENTATION DETAILS
+----------------------
+
+PART A: LAZY ALLOCATION
+-----------------------
+Lazy allocation defers physical memory allocation until pages are actually
+accessed. This reduces memory overhead and allows processes to request more
+memory than physically available.
+
+Key Features:
+- Two sbrk variants: sbrk() for eager allocation, sbrklazy() for lazy
+- Page faults trigger on-demand allocation for heap and stack pages
+- Only increases p->sz without allocating physical pages initially
+- Physical pages allocated via vmfault() when accessed
+
+Modified Files:
+- kernel/sysproc.c: sys_sbrk() with SBRK_EAGER and SBRK_LAZY modes
+- kernel/vm.c: vmfault() for demand paging
+- user/ulib.c: sbrk() and sbrklazy() user library functions
+
+Logging:
+- [PID X] PAGEFAULT va=0x... access=read/write cause=heap/stack/exec
+- [PID X] ALLOC va=0x... (for zero-filled heap/stack pages)
+- [PID X] LOADEXEC va=0x... (for pages loaded from executable)
+- [PID X] RESIDENT va=0x... seq=N (page tracking)
+
+PART B: PAGE REPLACEMENT (FIFO)
+--------------------------------
+When physical memory is exhausted, the system evicts pages using First-In-First-Out
+(FIFO) replacement policy based on page sequence numbers.
+
+Key Features:
+- MAX_PAGES limit per process (default 128 pages)
+- FIFO victim selection using sequence numbers (p->next_seq)
+- Tracks resident pages in p->pages[] array
+- Clean pages with executable backing can be discarded
+- Dirty pages must be written to swap
+
+Modified Files:
+- kernel/proc.h: Added pageinfo structure and page tracking fields
+- kernel/vm.c: 
+  - addpage_metadata(): Track allocated pages
+  - find_fifo_victim(): Select oldest page for eviction
+  - try_evict_page(): Eviction orchestration
+  - evict_page(): Actual page eviction logic
+
+Logging:
+- [PID X] MEMFULL (when physical memory exhausted)
+- [PID X] VICTIM va=0x... seq=N algo=FIFO
+- [PID X] EVICT va=0x... state=dirty/clean
+- [PID X] DISCARD va=0x... (for clean pages)
+
+PART C: SWAP TO DISK
+--------------------
+Dirty evicted pages are written to per-process swap files and restored when
+accessed again.
+
+Key Features:
+- Per-process swap file in root directory: /swapfile_PID
+- Swap bitmap to track used/free swap slots (MAX_SWAP_SLOTS = 1024)
+- Swap file created on first eviction (exec.c)
+- Swap slots freed on process exit
+- Pages marked as swapped in metadata
+
+Modified Files:
+- kernel/exec.c: Create swap file path during exec
+- kernel/proc.c: Cleanup swap file in kexit()
+- kernel/vm.c:
+  - swap_out_page(): Write page to swap file
+  - swap_in_page(): Read page from swap file
+  - find_free_swap_slot(): Bitmap-based slot allocation
+  - mark_swap_slot_used() / free_swap_slot(): Slot management
+
+Logging:
+- [PID X] SWAPOUT va=0x... slot=N
+- [PID X] PAGEFAULT va=0x... access=read/write cause=swap
+- [PID X] SWAPIN va=0x... slot=N
+- [PID X] SWAPFULL (when swap space exhausted)
+- [PID X] SWAPCLEANUP freed_slots=N (on process exit)
+
+PART D: MEMSTAT SYSTEM CALL
+----------------------------
+Provides detailed memory statistics for processes, useful for debugging and
+monitoring page behavior.
+
+Key Features:
+- Reports total, resident, and swapped page counts
+- Lists up to MAX_PAGES_INFO (128) pages with details
+- Shows virtual address, state, sequence, dirty bit, swap slot
+
+Modified Files:
+- kernel/sysproc.c: sys_memstat() implementation
+- kernel/memstat.h: Data structures for memstat
+- user/user.h: User-level memstat() declaration
+
+Usage: memstat(&struct_proc_mem_stat)
+
+MEMORY LAYOUT
+-------------
+Process virtual memory layout:
+- Text/Data: Loaded from executable (text_start to data_end)
+- Heap: Grows upward from data_end via sbrk()
+- Guard Page: Single page at stack_bottom - PGSIZE
+- Stack: Grows downward from TRAPFRAME
+
+Page Table Hierarchy:
+- 3-level page table (Sv39)
+- Pages unmapped on shrink via uvmdealloc()
+- PTEs cleared when pages are evicted
+
+ASSUMPTIONS AND LIMITATIONS
+---------------------------
+1. Maximum 128 pages per process (MAX_PAGES)
+2. Maximum 1024 swap slots per process (MAX_SWAP_SLOTS)
+3. Page size is 4KB (PGSIZE)
+4. Swap file stored in root directory (single filesystem)
+5. FIFO replacement only (no LRU or Clock)
+6. No copy-on-write for fork()
+7. Dirty bit tracking via software (PTE_D flag)
+8. No page sharing between processes
+9. Swap file not deleted on crash (manual cleanup needed)
+10. Text/data pages loaded on demand from executable (exec_inode reference)
+
+HOW TO BUILD AND RUN
+--------------------
+
+1. Build the kernel:
+   $ make clean
+   $ make qemu
+
+2. Run usertests (all tests including sbrkbugs, lazy_unmap):
+   $ usertests
+
+3. Run individual memory tests:
+   $ memtest1        # Lazy allocation test
+   $ memtest2        # Eviction test  
+   $ memtest3        # Swap test
+   $ memtest4        # Memstat test
+
+4. Run with quick tests only:
+   $ usertests -q
+
+5. Run specific test:
+   $ usertests sbrkbugs
+
+TEST PROGRAMS
+-------------
+
+memtest1 (lazytest):
+- Tests lazy allocation with sbrklazy()
+- Allocates pages but touches only every Nth page
+- Verifies ALLOC logs appear only for touched pages
+- Output: "lazytest: pages=X step=Y sum=Z done"
+
+memtest2 (evicttest):
+- Allocates many pages to trigger memory pressure
+- Forces page eviction via FIFO replacement
+- Tests MEMFULL, VICTIM, and EVICT logging
+- Output: "evicttest finished, touched=X/Y pages"
+
+memtest3 (swaptest):
+- Allocates 512 pages and dirties them all
+- Triggers swap-out when memory is full
+- Re-scans pages to trigger swap-in
+- Verifies data integrity after swap operations
+- Output: "swaptest done, errs=X" (should be 0)
+
+memtest4 (memstattest):
+- Tests memstat() system call
+- Displays detailed page statistics
+- Shows VA, state (RES/SWP), sequence, dirty bit, slot
+- Output: Formatted page table information
+
+DEBUGGING
+---------
+The implementation includes extensive logging for debugging:
+- PAGEFAULT: Page fault with access type and cause
+- ALLOC: New zero-filled page allocated
+- LOADEXEC: Page loaded from executable
+- RESIDENT: Page added to tracking (with sequence number)
+- MEMFULL: Physical memory exhausted
+- VICTIM: Selected page for eviction (FIFO)
+- EVICT: Page evicted (dirty or clean)
+- SWAPOUT: Page written to swap
+- SWAPIN: Page read from swap
+- DISCARD: Clean page discarded (has backing)
+- SWAPFULL: Swap space exhausted
+- SWAPCLEANUP: Swap resources freed on exit
+- KILL: Process killed for various reasons
+
+To reduce log verbosity, comment out printf statements in kernel/vm.c
+
+FILES MODIFIED
+--------------
+Kernel:
+- kernel/sysproc.c: sys_sbrk(), sys_memstat()
+- kernel/proc.c: Process initialization, kfork(), kexit()
+- kernel/proc.h: Added page tracking structures
+- kernel/vm.c: Core demand paging and swap implementation
+- kernel/exec.c: Swap file creation
+- kernel/defs.h: Function declarations
+- kernel/memstat.h: Memstat data structures
+
+User:
+- user/ulib.c: sbrk(), sbrklazy() wrappers
+- user/user.h: System call declarations
+- user/usys.pl: System call stub generation
+- user/memtest1.c: Lazy allocation test
+- user/memtest2.c: Eviction test
+- user/memtest3.c: Swap test
+- user/memtest4.c: Memstat test
+
+================================================================================
